@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import calendar
 import re
+import sys
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 
 from openpyxl import load_workbook
@@ -49,6 +51,30 @@ def parse_graph_file(path: str | Path, year: int | None = None) -> FileResult:
     if not result.graphs and not result.skipped:
         result.skipped.append(("", "в книге нет листов"))
     return result
+
+
+def collect_xlsx_files(paths: Iterable[str | Path]) -> list[Path]:
+    """Файлы .xlsx из списка путей; папки раскрываются (без временных ~$-файлов Excel)."""
+    files: list[Path] = []
+    for raw in paths:
+        path = Path(raw)
+        if path.is_dir():
+            files.extend(sorted(p for p in path.glob("*.xlsx") if not p.name.startswith("~$")))
+        else:
+            files.append(path)
+    return files
+
+
+def load_graphs(paths: Iterable[str | Path], year: int | None = None) -> list[Graph]:
+    """Все графики из файлов и папок. Файл, который не удалось разобрать, пропускается
+    с сообщением в stderr, остальные продолжают читаться."""
+    graphs: list[Graph] = []
+    for path in collect_xlsx_files(paths):
+        try:
+            graphs.extend(parse_graph_file(path, year=year).graphs)
+        except Exception as exc:
+            print(f"Не удалось прочитать {path.name}: {exc}", file=sys.stderr)
+    return graphs
 
 
 # ---------------------------------------------------------------- поиск структуры

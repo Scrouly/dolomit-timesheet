@@ -10,24 +10,11 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Iterable
-from pathlib import Path
 
 from tabeli.graph_model import MONTH_NAMES, Graph
-from tabeli.graph_parser import check_totals, parse_graph_file
+from tabeli.graph_parser import check_totals, collect_xlsx_files, parse_graph_file
 
 MAX_WARNINGS_SHOWN = 15
-
-
-def collect_files(paths: Iterable[str]) -> list[Path]:
-    files: list[Path] = []
-    for raw in paths:
-        path = Path(raw)
-        if path.is_dir():
-            files.extend(sorted(p for p in path.glob("*.xlsx") if not p.name.startswith("~$")))
-        else:
-            files.append(path)
-    return files
 
 
 def describe_graph(graph: Graph, *, verbose: bool = False) -> list[str]:
@@ -75,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
 
     exit_code = 0
-    for path in collect_files(args.paths):
+    for path in collect_xlsx_files(args.paths):
         print(f"\n{path.name}")
         try:
             result = parse_graph_file(path, year=args.year)
