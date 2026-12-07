@@ -83,7 +83,11 @@ def norm(value):
 
 
 # итоги, у которых смысл в образце и у нас одинаков (колонки W…AO у Табель 7)
-SAME_TOTALS = ["X", "Y", "Z", "AA", "AB", "AC", "AD", "AF", "AG", "AH", "AO"]
+# колонка образца -> колонка у нас (у нас после «ДМ» вставлена колонка «Д», правая часть сдвинута)
+SAME_TOTALS = {
+    "X": "X", "Y": "Y", "Z": "Z", "AA": "AA", "AB": "AB", "AC": "AC", "AD": "AD",
+    "AF": "AF", "AG": "AG", "AH": "AI", "AO": "AP",
+}  # fmt: skip
 
 
 def compare_sample(path: Path, months=range(1, 13)) -> dict[str, list[str]]:
@@ -125,8 +129,8 @@ def compare_sample(path: Path, months=range(1, 13)) -> dict[str, list[str]]:
                 )
             if not same_layout:
                 continue
-            for col in SAME_TOTALS:
-                a, b = norm(exp[f"{col}{r_exp}"].value), norm(got[f"{col}{r_got}"].value)
+            for col, our_col in SAME_TOTALS.items():
+                a, b = norm(exp[f"{col}{r_exp}"].value), norm(got[f"{our_col}{r_got}"].value)
                 if (a or 0) != (b or 0):
                     problems["итоги"].append(
                         f"мес.{m} ТН {item.person.tn} {col}: образец {a!r}, у нас {b!r}"

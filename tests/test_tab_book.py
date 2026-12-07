@@ -107,16 +107,16 @@ def test_person_rows_and_service_cells(graphs):
         "слесарь",
     )
     assert ws["A7"].value == 1 and ws["A9"].value == "=A7+1"
-    assert ws["AQ9"].value == "2.1 / бригада 1" and ws["AR11"].value == 7.5
-    assert ws["AR7"].value == 8
-    assert {"A7:A8", "C9:C10", "AQ7:AQ8"} <= {str(m) for m in ws.merged_cells.ranges}
+    assert ws["AR9"].value == "2.1 / бригада 1" and ws["AS11"].value == 7.5
+    assert ws["AS7"].value == 8
+    assert {"A7:A8", "C9:C10", "AR7:AR8"} <= {str(m) for m in ws.merged_cells.ranges}
     assert ws["A2"].value == "Наименование структурного подразделения   Тестовый цех"
 
 
 def test_dropdown_for_graph_and_month(graphs):
     ws = build(graphs)["Таб"]
     validations = {str(v.sqref): v for v in ws.data_validations.dataValidation}
-    assert any("AQ7" in key for key in validations)
+    assert any("AR7" in key for key in validations)
     assert any("AA3" in key for key in validations)
 
 
@@ -200,17 +200,17 @@ def test_days_beyond_month_length_are_blank(february):
 @needs_libreoffice
 def test_totals_for_five_day_and_shift_workers(january):
     # 5-дневка: 29 рабочих дней, 231 час, 2 выходных
-    assert (value(january, "W7"), value(january, "W8"), value(january, "AH7")) == (29, 231, 2)
+    assert (value(january, "W7"), value(january, "W8"), value(january, "AI7")) == (29, 231, 2)
     # сменщик: считаются ВСЕ дни с часами (в образцах считались только 5/7/7,5/8)
     assert (value(january, "W9"), value(january, "W10")) == (3, 23)
-    assert (value(january, "AH9"), value(january, "AO9")) == (28, 1)  # В+Вд и Вд
-    assert value(january, "AN7") == value(january, "AN9") == 31  # дней = календарных
+    assert (value(january, "AI9"), value(january, "AP9")) == (28, 1)  # В+Вд и Вд
+    assert value(january, "AO7") == value(january, "AO9") == 31  # дней = календарных
 
 
 @needs_libreoffice
 def test_night_hours_from_graph(january):
-    assert value(january, "AI10") == 7.5  # 2 + 5,5
-    assert value(january, "AI8") in (None, 0)  # у 5-дневки ночных нет
+    assert value(january, "AJ10") == 7.5  # 2 + 5,5
+    assert value(january, "AJ8") in (None, 0)  # у 5-дневки ночных нет
 
 
 @needs_libreoffice
@@ -219,9 +219,9 @@ def test_absences_override_graph_and_night_hours(january):
     assert [value(january, f"{c}11") for c in "GHIJK"] == ["О", "В", "Б", 4, "К"]
     assert (value(january, "W11"), value(january, "W12")) == (1, 4)
     assert (value(january, "Y11"), value(january, "AB11"), value(january, "AA11")) == (1, 1, 1)
-    assert value(january, "AI12") == 2  # ночные за перекрытые неявкой дни не считаются
-    assert (value(january, "AH11"), value(january, "AO11")) == (27, 0)  # «Вд» заменён на «О»
-    assert value(january, "AN11") == 31
+    assert value(january, "AJ12") == 2  # ночные за перекрытые неявкой дни не считаются
+    assert (value(january, "AI11"), value(january, "AP11")) == (27, 0)  # «Вд» заменён на «О»
+    assert value(january, "AO11") == 31
 
 
 @needs_libreoffice
@@ -236,7 +236,7 @@ def test_bottom_sums(january):
     days, hours = rows["Сумма в днях"], rows["Сумма в часах"]
     assert value(january, f"W{days}") == 29 + 3 + 1 + 31
     assert value(january, f"W{hours}") == 231 + 23 + 4 + 248
-    assert value(january, f"AI{hours}") == 7.5 + 2
+    assert value(january, f"AJ{hours}") == 7.5 + 2
     assert value(january, f"Y{days}") == 1
 
 
@@ -244,15 +244,15 @@ def test_bottom_sums(january):
 def test_month_without_graph_data_is_blank_with_message(april):
     # график «4а» квартальный: в апреле данных нет
     assert [value(april, c) for c in ("G13", "H13", "G14")] == [None, None, None]
-    assert value(april, "AT13") == "нет графика на этот месяц"
+    assert value(april, "AU13") == "нет графика на этот месяц"
     assert value(april, "W13") == 0
-    assert value(april, "AT7") in (None, "")  # у 5-дневки апрель есть
+    assert value(april, "AU7") in (None, "")  # у 5-дневки апрель есть
 
 
 @needs_libreoffice
 def test_control_flags_days_that_do_not_add_up(january):
     # у всех людей в январе дни сходятся с календарными — предупреждений нет
-    assert all(value(january, f"AT{r}") in (None, "") for r in (7, 9, 11, 13))
+    assert all(value(january, f"AU{r}") in (None, "") for r in (7, 9, 11, 13))
 
 
 @needs_libreoffice
@@ -260,14 +260,33 @@ def test_control_message_when_a_code_is_not_counted(graphs):
     wb = build(graphs, month=1)
     wb["Таб"]["G7"] = "Р"  # код, для которого в табеле нет колонки итогов
     ws = recalculate(wb)["Таб"]
-    assert value(ws, "AN7") == 30
-    assert value(ws, "AT7") == "дней в табеле 30 из 31"
+    assert value(ws, "AO7") == 30
+    assert value(ws, "AU7") == "дней в табеле 30 из 31"
 
 
 @needs_libreoffice
 def test_person_without_graph_is_flagged_as_not_selected(graphs):
     people = [TabPerson(1, "Без Графика", "рабочий", "")]
     ws = recalculate(build(graphs, month=1, people=people))["Таб"]
-    assert value(ws, "AT7") == "график не выбран"
+    assert value(ws, "AU7") == "график не выбран"
     assert [value(ws, c) for c in ("G7", "H7")] == [None, None]
     assert value(ws, "W7") == 0
+
+
+@needs_libreoffice
+def test_donor_days_have_their_own_column(graphs):
+    wb = build(graphs, month=1)
+    ws = wb["Таб"]
+    ws["G7"] = "Д"  # 1-е число (было «В») — донорский день
+    ws["H7"] = "Д"
+    result = recalculate(wb)["Таб"]
+    assert value(result, "AH7") == 2  # колонка «Д» стоит сразу после «ДМ»
+    assert value(result, "AI7") == 0  # оба выходных («В») заменены донорскими днями
+    assert value(result, "AO7") == 31  # дни сходятся с календарными, предупреждения нет
+    assert value(result, "AU7") in (None, "")
+
+
+def test_total_days_column_has_a_header(graphs):
+    ws = build(graphs)["Таб"]
+    assert ws["AO6"].value == "всего дней"
+    assert ws["AP6"].value == "вд"
