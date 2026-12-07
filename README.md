@@ -3,6 +3,8 @@
 Программа по графикам смен и списку людей собирает Excel-книгу с табелем и ведомостью
 на живых формулах. Подробный план: [docs/PLAN_tabeli_dolomit.md](docs/PLAN_tabeli_dolomit.md).
 
+Как запустить и что смотреть в Excel: [docs/QUICKSTART.md](docs/QUICKSTART.md).
+
 ## Статус
 
 | Этап | Что | Состояние |

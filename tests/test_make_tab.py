@@ -84,7 +84,7 @@ def test_make_tab_end_to_end(tmp_path, save_graph, capsys):
     ws = load_workbook(out)["Таб"]
     assert ws["A2"].value.endswith("Цех №7")
     people = {
-        ws.cell(r, 2).value: ws.cell(r, 43).value for r in range(7, 20, 2) if ws.cell(r, 2).value
+        ws.cell(r, 2).value: ws.cell(r, 44).value for r in range(7, 20, 2) if ws.cell(r, 2).value
     }
     # другой цех и давно уволенный не попали; код 41 -> график, код 90 -> «не определено»
     assert people == {101: "2.1", 102: None, 103: "2.1"}

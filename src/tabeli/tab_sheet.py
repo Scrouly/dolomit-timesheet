@@ -43,17 +43,18 @@ MONTH_NAMES_RU = (
 FIRST_PERSON_ROW = 7
 # строки-прототипы в шаблоне
 PROTO_BLOCK, PROTO_SUM_DAYS, PROTO_SUM_HOURS, PROTO_SIGN = 7, 9, 10, 12
-TEMPLATE_COLS = 42  # A…AP
+TEMPLATE_COLS = 43  # A…AQ
 DAY_COL_FIRST = 7  # G
 MONTH_CELL, YEAR_CELL, CAL_DAYS_CELL = "$AA$3", "$W$2", "$AC$3"
 
 # итоги (колонки как в Табель 7)
 C_WORKED, C_IDLE, C_VACATION, C_UNPAID, C_TRIP = "W", "X", "Y", "Z", "AA"
 C_SICK, C_DUTY, C_STUDY, C_MO, C_ABSENT, C_DM = "AB", "AC", "AD", "AE", "AF", "AG"
-C_OFF, C_NIGHT, C_TOTAL, C_EXTRA_OFF = "AH", "AI", "AN", "AO"
+C_DONOR = "AH"  # «Д» — донорские дни (в образцах есть не у всех, добавлена по решению заказчика)
+C_OFF, C_NIGHT, C_TOTAL, C_EXTRA_OFF = "AI", "AJ", "AO", "AP"
 # служебные колонки справа от печатной области
-C_LABEL, C_HPD, C_ROW, C_CONTROL = "AQ", "AR", "AS", "AT"
-SUM_COLS = range(23, 42)  # W…AO
+C_LABEL, C_HPD, C_ROW, C_CONTROL = "AR", "AS", "AT", "AU"
+SUM_COLS = range(23, 43)  # W…AP
 
 _THIN = Side(style="thin", color="808080")
 _BOX = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
@@ -131,6 +132,8 @@ def write_tab_sheet(
         ws.cell(5, DAY_COL_FIRST + d - 1, d)
     for d in range(16, 32):
         ws.cell(6, DAY_COL_FIRST + d - 16, d)
+    ws[f"{C_TOTAL}6"] = "всего дней"  # в образцах колонка без заголовка
+    ws[f"{C_TOTAL}6"]._style = copy(ws[f"{C_EXTRA_OFF}6"]._style)  # noqa: SLF001
     for col, text in (
         (C_LABEL, "График / бригада (выбрать из списка)"),
         (C_HPD, "Часов в день (для неявок)"),
@@ -144,7 +147,7 @@ def write_tab_sheet(
             _service_style(ws[f"{col}{r}"], editable=False)
     for col, width in ((C_LABEL, 20), (C_HPD, 7), (C_ROW, 7), (C_CONTROL, 24)):
         ws.column_dimensions[col].width = width
-    ws.column_dimensions["AP"].width = 2
+    ws.column_dimensions["AQ"].width = 2
 
     # ---- люди
     first_row = FIRST_PERSON_ROW
@@ -202,6 +205,7 @@ def write_tab_sheet(
         ws[f"{C_MO}{r}"] = f"={_count(rng, 'МО')}"
         ws[f"{C_ABSENT}{r}"] = f"={_count(rng, 'ПР')}"
         ws[f"{C_DM}{r}"] = f"={_count(rng, 'ДМ')}"
+        ws[f"{C_DONOR}{r}"] = f"={_count(rng, 'Д')}"
         ws[f"{C_OFF}{r}"] = f"={_count(rng, 'В')}+{_count(rng, 'Вд')}"
         ws[f"{C_EXTRA_OFF}{r}"] = f"={_count(rng, 'Вд')}"
         for col in (C_IDLE, C_TRIP, C_DUTY, C_STUDY, C_MO):  # часы неявок
@@ -213,7 +217,7 @@ def write_tab_sheet(
             f"+SUMPRODUCT(--ISNUMBER($G{h}:$V{h}),"
             f"INDEX({night_rng},${C_ROW}{r},16):INDEX({night_rng},${C_ROW}{r},31)))"
         )
-        ws[f"{C_TOTAL}{r}"] = f"=SUM({C_WORKED}{r}:{C_NIGHT}{r})"
+        ws[f"{C_TOTAL}{r}"] = f"=SUM({C_WORKED}{r}:{C_NIGHT}{r})"  # W…AJ, включая «Д»
 
     # ---- итоги внизу и подпись
     last_row = first_row + 2 * len(people) - 1
@@ -261,7 +265,7 @@ def write_tab_sheet(
     ws.add_data_validation(month_validation)
 
     # ---- печать
-    ws.print_area = f"A1:AO{sign_row}"
+    ws.print_area = f"A1:AP{sign_row}"
     ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0

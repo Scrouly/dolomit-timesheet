@@ -19,12 +19,54 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
-LAST_COL = 42  # AP
+LAST_COL = 43  # AQ: в шаблоне после вставки колонки «Д»
+DONOR_COL = 34  # AH: «Д» (донор) вставляется сразу после «ДМ» (AG)
 # строки образца: (блок человека, сумма в днях, сумма в часах, подпись)
 SRC_BLOCK, SRC_SUM_DAYS, SRC_SUM_HOURS, SRC_SIGN = 7, 77, 78, 80
 # строки шаблона, куда кладутся прототипы
 PROTO_BLOCK, PROTO_SUM_DAYS, PROTO_SUM_HOURS, PROTO_SIGN = 7, 9, 10, 12
 OUT = Path(__file__).resolve().parent.parent / "src" / "tabeli" / "templates" / "tab_template.xlsx"
+
+
+def insert_donor_column(ws) -> None:
+    """Вставить колонку «Д» (донор) после «ДМ»: правая часть табеля сдвигается на одну."""
+    at = DONOR_COL
+    moved = [m for m in ws.merged_cells.ranges if m.min_col >= at]
+    group = next((m for m in ws.merged_cells.ranges if str(m) == "X4:AG4"), None)
+    ranges = [(m.min_row, m.min_col, m.max_row, m.max_col) for m in moved]
+    for merged in moved:
+        ws.unmerge_cells(str(merged))
+    if group is not None:
+        ws.unmerge_cells(str(group))
+
+    widths = {}
+    for dim in list(ws.column_dimensions.values()):
+        for col in range(dim.min or 1, (dim.max or dim.min or 1) + 1):
+            widths[col] = dim.width
+    for key in [k for k, d in ws.column_dimensions.items() if (d.max or 0) >= at]:
+        dim = ws.column_dimensions[key]
+        if (dim.min or 1) < at:  # группа колонок, пересекающая границу
+            dim.max = at - 1
+        else:
+            del ws.column_dimensions[key]
+
+    ws.insert_cols(at)
+    for r in range(1, ws.max_row + 1):  # оформление новой колонки — как у «ДМ»
+        ws.cell(r, at)._style = copy(ws.cell(r, at - 1)._style)
+
+    for row_a, col_a, row_b, col_b in ranges:
+        ws.merge_cells(start_row=row_a, start_column=col_a + 1, end_row=row_b, end_column=col_b + 1)
+    ws.merge_cells("X4:AH4")  # группа «Дни неявок» теперь включает «Д»
+    ws.merge_cells(start_row=5, start_column=at, end_row=6, end_column=at)
+    ws.cell(5, at).value = "Д"
+
+    from openpyxl.utils import get_column_letter
+
+    shifted = {col + 1: width for col, width in widths.items() if col >= at}
+    shifted[at] = widths.get(at - 1)
+    for col, width in shifted.items():
+        if width:
+            ws.column_dimensions[get_column_letter(col)].width = width
 
 
 def snapshot(ws, row: int, cols: int = LAST_COL) -> tuple[list, float | None]:
@@ -38,6 +80,10 @@ def main(source: str) -> None:
             del wb[name]
     ws = wb["Таб"]
 
+    for merged in [m for m in ws.merged_cells.ranges if m.min_row >= 7]:
+        ws.unmerge_cells(str(merged))
+    insert_donor_column(ws)
+
     protos = {
         PROTO_BLOCK: snapshot(ws, SRC_BLOCK),
         PROTO_BLOCK + 1: snapshot(ws, SRC_BLOCK + 1),
@@ -46,9 +92,7 @@ def main(source: str) -> None:
         PROTO_SIGN: snapshot(ws, SRC_SIGN),
     }
 
-    # всё, что ниже шапки (строка 7 и дальше), удаляем вместе с объединениями
-    for merged in [m for m in ws.merged_cells.ranges if m.min_row >= 7]:
-        ws.unmerge_cells(str(merged))
+    # всё, что ниже шапки (строка 7 и дальше), удаляем (объединения уже сняты выше)
     for row in ws.iter_rows(min_row=7, max_row=ws.max_row):
         for cell in row:
             cell.value = None
