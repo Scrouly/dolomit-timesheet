@@ -91,7 +91,8 @@ def _describe(suggestion: Suggestion) -> str:
         matched = suggestion.months_compared - len(suggestion.mismatched_months)
         months = ", ".join(MONTH_NAMES[m - 1] for m in suggestion.mismatched_months)
         return (
-            f"ВЕРОЯТНО: график {c.graph_name}, бригада {c.brigade} ({c.source}); "
+            f"ВЕРОЯТНО (только подсказка, не назначается): график {c.graph_name}, "
+            f"бригада {c.brigade} ({c.source}); "
             f"совпало {matched} из {suggestion.months_compared} мес., расходятся: {months}"
         )
     if suggestion.status == AMBIGUOUS:
@@ -118,7 +119,8 @@ def format_report(rows: list[CodeRow], departments: Mapping[tuple[str, str], str
     probable = sum(1 for r in rows if r.suggestion.status == PROBABLE)
     lines.append("-" * 110)
     lines.append(
-        f"Кодов: {len(rows)}; точная подсказка: {unique}; вероятная (проверить): {probable}; "
+        f"Кодов: {len(rows)}; точная подсказка: {unique}; "
+        f"вероятная (только подсказка): {probable}; "
         f"без подсказки: {len(rows) - unique - probable}"
     )
     return "\n".join(lines)

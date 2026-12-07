@@ -135,6 +135,17 @@ def suggest_for_norms(norms: Mapping[int, Norm], graphs: Iterable[Graph]) -> Sug
     return Suggestion(NONE, months_compared=max(len(row.compared) for row in rows))
 
 
+def autofill_candidate(suggestion: Suggestion) -> Candidate | None:
+    """Что подставить в назначение автоматически.
+
+    Только точное однозначное совпадение. «Вероятно», «неоднозначно» и «нет подсказки»
+    остаются «не определено»: человек назначает график и бригаду сам.
+    """
+    if suggestion.status == UNIQUE and len(suggestion.candidates) == 1:
+        return suggestion.candidates[0]
+    return None
+
+
 def suggest_all(
     norms_by_code: Mapping[str, Mapping[int, Norm]], graphs: Iterable[Graph]
 ) -> dict[str, Suggestion]:

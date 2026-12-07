@@ -163,3 +163,23 @@ def test_quarter_graph_is_never_probable():
     quarter = make_graph("2г", {1: YEAR_A[:3]})
     result = suggest_for_norms(norms_of(_shifted(YEAR_A, [2])), [quarter])
     assert result.status == NONE
+
+
+def test_only_exact_unique_suggestion_is_autofilled():
+    from tabeli.suggest import autofill_candidate
+
+    graphs = [make_graph("2.2", {1: YEAR_A, 2: YEAR_B})]
+    unique = suggest_for_norms(norms_of(YEAR_A), graphs)
+    probable = suggest_for_norms(norms_of(_shifted(YEAR_A, [4, 10])), graphs)
+    ambiguous = suggest_for_norms(
+        norms_of(YEAR_A), [make_graph("2.1", {1: YEAR_A}), make_graph("7.7", {3: YEAR_A})]
+    )
+    none = suggest_for_norms(norms_of(YEAR_C), graphs)
+    no_calendar = suggest_for_norms({}, graphs)
+
+    candidate = autofill_candidate(unique)
+    assert candidate is not None and (candidate.graph_name, candidate.brigade) == ("2.2", 1)
+    # «вероятно», «неоднозначно», «нет» — человек назначает сам, они остаются «не определено»
+    assert probable.status == PROBABLE
+    for suggestion in (probable, ambiguous, none, no_calendar):
+        assert autofill_candidate(suggestion) is None
