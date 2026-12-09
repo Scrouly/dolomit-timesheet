@@ -183,3 +183,43 @@ def test_only_exact_unique_suggestion_is_autofilled():
     assert probable.status == PROBABLE
     for suggestion in (probable, ambiguous, none, no_calendar):
         assert autofill_candidate(suggestion) is None
+
+
+# ------------------------------------------------------------------ приоритет базовых графиков
+
+
+def test_base_graph_beats_lettered_and_duty_variants():
+    graphs = [
+        make_graph("2.1", {1: YEAR_A}, source="2.1 - оперативное дежурство.xlsx"),
+        make_graph("1б", {1: YEAR_A}, source="1б.xlsx"),
+        make_graph("2.1", {1: YEAR_A}, source="2.1.xlsx"),
+    ]
+    result = suggest_for_norms(norms_of(YEAR_A), graphs)
+    assert result.status == UNIQUE
+    (candidate,) = result.candidates
+    assert (candidate.graph_name, candidate.source) == ("2.1", "2.1.xlsx")
+
+
+def test_lettered_beats_duty_when_no_base():
+    graphs = [
+        make_graph("1м", {1: YEAR_A}, source="1м.xlsx"),
+        make_graph("7", {1: YEAR_A}, source="7 оперативное дежурство.xlsx"),
+    ]
+    result = suggest_for_norms(norms_of(YEAR_A), graphs)
+    assert result.status == UNIQUE and result.candidates[0].graph_name == "1м"
+
+
+def test_builtin_calendar_collapses_into_numbered_graph():
+    graphs = [make_graph("календарь", {1: YEAR_A}), make_graph("1", {1: YEAR_A}, source="1.xlsx")]
+    result = suggest_for_norms(norms_of(YEAR_A), graphs)
+    assert result.status == UNIQUE and result.candidates[0].graph_name == "1"
+
+
+def test_copy_file_does_not_replace_main_graph():
+    from tabeli.graph_model import schedule_tier
+
+    main = make_graph("4", {1: YEAR_C}, source="4.xlsx")
+    copy = make_graph("4", {1: YEAR_C}, source="Копия 4.xlsx")
+    result = suggest_for_norms(norms_of(YEAR_C), [copy, main])
+    assert result.status == UNIQUE and result.candidates[0].source == "4.xlsx"
+    assert schedule_tier(main) == schedule_tier(copy) == 0

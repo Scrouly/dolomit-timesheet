@@ -42,6 +42,6 @@ def test_days_and_totals_match_the_sample(name):
     problems = compare_sample(find_sample(name))
     assert problems["дни"] == []  # все дни всех людей за все 12 месяцев совпали
     assert problems["итоги"] == []  # итоги с одинаковым смыслом совпали
-    # единственное сознательное расхождение: «дни явок» у сменщиков (в образце всегда 0)
+    # сознательные расхождения: «дни явок» у сменщиков (0 в образце) и учёт Вд в «выходных»
     for line in problems["различия по замыслу"]:
-        assert "дни явок" in line and "образец 0.0" in line, line
+        assert ("дни явок" in line and "образец 0.0" in line) or "выходные" in line, line

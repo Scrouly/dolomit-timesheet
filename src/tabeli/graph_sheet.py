@@ -1,89 +1,224 @@
-"""Листы «графики» и «списки» внутри книги.
+"""Отдельные вкладки графиков внутри выходной книги Excel.
 
-Все графики и бригады лежат на одном листе «графики»: одна строка = одна бригада в
-одном месяце. Слева часы/коды по дням (31 колонка), справа ночные часы по тем же дням.
-Лист «Таб» находит нужную строку по ключу «<график / бригада>|<месяц>», поэтому смена
-бригады человеку — это выбор другого значения из списка в одной ячейке.
+Вместо общей таблицы «графики» каждый нужный этой книге график (и все бригады
+используемого сменного графика) записывается на отдельную вкладку — в привычном
+для завода 16-строчном виде:
+
+* ``календарь`` — пятидневка (график №1);
+* ``2_1``, ``2_2``, ``2_3``, ``2_4``, ``2.1_1``…``2.1_4``, ``4_1``, ``4_2`` — бригады сменных графиков;
+* ``1л``, ``1з``, ``1и``, ``ОЖ`` и т. п. — однобригадные и специальные графики.
+
+Ячейки дней в «Таб» и «Вед» ссылаются на эти вкладки прямой заводской формулой
+``=IF($AB$3=1,календарь!$B$5,...,IF($AB$3=12,календарь!$B$16))))))))))))``.
 """
 
 from __future__ import annotations
 
 import calendar
+import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from tabeli.graph_model import Brigade, Graph
+from tabeli.graph_model import MONTH_NAMES, Brigade, Graph, schedule_tier
 
-GRAPH_SHEET = "графики"
-LISTS_SHEET = "списки"
+DAY_COUNT = 31
+FIRST_MONTH_ROW = 5
+MAX_SHEET_TITLE_LEN = 31
+_INVALID_SHEET_CHARS_RE = re.compile(r"[:\\/?*\[\]]")
+_SIMPLE_SHEET_NAME_RE = re.compile(r"^[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё0-9]*$")
+_RESERVED_SHEET_NAMES = frozenset({"таб", "вед", "условные обозначения"})
 
-FIRST_DATA_ROW = 5
-COL_KEY, COL_GRAPH, COL_BRIGADE, COL_MONTH = 1, 2, 3, 4
-COL_DAY1 = 5  # E: часы/коды, 31 колонка (E…AI)
-COL_CAL_DAYS, COL_WORK_DAYS, COL_HOURS, COL_NIGHT_SUM = 36, 37, 38, 39  # AJ…AM
-COL_NIGHT1 = 41  # AO: ночные часы, 31 колонка (AO…BS)
-
-_THIN = Side(style="thin", color="999999")
+_THIN = Side(style="thin", color="808080")
 _BORDER = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
-_FONT = Font(name="Calibri", size=9)
+_TITLE_FONT = Font(name="Calibri", size=11, bold=True)
 _HEADER_FONT = Font(name="Calibri", size=9, bold=True)
+_FONT = Font(name="Calibri", size=9)
 _CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
-_OFF_FILL = PatternFill("solid", fgColor="E7E6E6")
-_NIGHT_FILL = PatternFill("solid", fgColor="DDEBF7")
+_LEFT = Alignment(horizontal="left", vertical="center")
 _HEADER_FILL = PatternFill("solid", fgColor="F2F2F2")
+_OFF_FILL = PatternFill("solid", fgColor="E7E6E6")
 
 
 @dataclass(frozen=True, slots=True)
 class LabelEntry:
-    """Строка выпадающего списка: подпись и откуда она взята."""
+    """Строка графика: подпись в программе, имя вкладки в Excel и исходные данные."""
 
     label: str
     graph: Graph
     brigade: Brigade
+    sheet_name: str = ""
 
 
 def _fingerprint(brigade: Brigade) -> tuple:
-    """Все дни бригады (код, часы, ночные): одинаковые листы из разных файлов совпадут."""
+    """Подневный отпечаток (код, часы) без ночных — на 16-строчной вкладке выводятся только смены."""
     return tuple(
-        tuple((d.code, d.hours, d.night) for d in brigade.months[m]) for m in sorted(brigade.months)
+        tuple((d.code, d.hours) for d in brigade.months[m]) for m in sorted(brigade.months)
     )
 
 
-def graph_label_table(graphs: list[Graph]) -> list[LabelEntry]:
-    """Подписи «график / бригада» для всех бригад всех графиков.
+def _sanitize_sheet_title(raw: str, used: set[str]) -> str:
+    """Привести имя вкладки к требованиям Excel (<= 31 символ, без : \\ / ? * [ ], уникально)."""
+    cleaned = raw.replace("[", "(").replace("]", ")")
+    cleaned = _INVALID_SHEET_CHARS_RE.sub("_", cleaned).strip().strip("'")
+    if not cleaned or cleaned.lower() in _RESERVED_SHEET_NAMES:
+        cleaned = f"гр_{cleaned}" if cleaned else "график"
+    base = cleaned[:MAX_SHEET_TITLE_LEN]
+    candidate = base
+    counter = 2
+    while candidate.lower() in used:
+        suffix = f" ({counter})"
+        candidate = base[: MAX_SHEET_TITLE_LEN - len(suffix)] + suffix
+        counter += 1
+    used.add(candidate.lower())
+    return candidate
 
-    * график с одной бригадой подписывается просто названием, с несколькими —
-      «2.1 / бригада 2»;
-    * одинаковые листы из разных файлов (например «2_1» в двух табелях) — одна запись;
-    * одинаковое название при разных данных получает суффикс «[имя файла]».
-    """
-    entries: list[LabelEntry] = []
+
+def brigade_sheet_name(graph: Graph, brigade: Brigade) -> str:
+    """Каноническое имя вкладки в Excel по образцу завода («календарь», «2_1», «1л»…)."""
+    if graph.name.lower() in ("1", "календарь") and len(graph.brigades) == 1:
+        return "календарь"
+    if len(graph.brigades) == 1:
+        return graph.name
+    return f"{graph.name}_{brigade.number}"
+
+
+def graph_label_table(graphs: list[Graph]) -> list[LabelEntry]:
+    """Таблица графиков и бригад с подписями и уникальными именами вкладок Excel."""
+    indexed: list[tuple[int, LabelEntry]] = []
     seen_data: set[tuple] = set()
-    used: set[str] = set()
-    for graph in graphs:
+    used_labels: set[str] = set()
+    used_sheets: set[str] = set()
+
+    ordered_graphs = sorted(
+        enumerate(graphs), key=lambda ig: (schedule_tier(ig[1]), "копия" in ig[1].source.stem.lower())
+    )
+    for position, graph in ordered_graphs:
         for brigade in graph.brigades:
             key = (graph.name, brigade.number, _fingerprint(brigade))
             if key in seen_data:
                 continue
             seen_data.add(key)
+
             label = (
                 graph.name
                 if len(graph.brigades) == 1
-                else (f"{graph.name} / бригада {brigade.number}")
+                else f"{graph.name} / бригада {brigade.number}"
             )
-            if label in used:
+            base_sheet = brigade_sheet_name(graph, brigade)
+            if label in used_labels:
                 label = f"{label} [{graph.source.stem}]"
+                if base_sheet != "календарь":
+                    base_sheet = f"{base_sheet} ({graph.source.stem})"
             counter = 2
-            base = label
-            while label in used:
-                label = f"{base} ({counter})"
+            base_label = label
+            while label in used_labels:
+                label = f"{base_label} ({counter})"
                 counter += 1
-            used.add(label)
-            entries.append(LabelEntry(label, graph, brigade))
-    return entries
+            used_labels.add(label)
+
+            sheet_name = _sanitize_sheet_title(base_sheet, used_sheets)
+            indexed.append((position, LabelEntry(label, graph, brigade, sheet_name=sheet_name)))
+
+    indexed.sort(key=lambda pe: pe[0])
+    return [entry for _, entry in indexed]
+
+
+def find_label_entry(entries: Sequence[LabelEntry], label_or_sheet: str) -> LabelEntry | None:
+    """Найти запись графика по подписи (``2.1 / бригада 1``) или имени листа (``2.1_1``, ``календарь``)."""
+    needle = label_or_sheet.strip()
+    if not needle:
+        return None
+    for e in entries:
+        if e.label == needle or e.sheet_name == needle:
+            return e
+    low = needle.lower()
+    for e in entries:
+        if e.label.lower() == low or e.sheet_name.lower() == low:
+            return e
+    return None
+
+
+def _is_calendar_entry(entry: LabelEntry) -> bool:
+    return entry.sheet_name.lower() == "календарь"
+
+
+def select_book_entries(
+    entries: Sequence[LabelEntry],
+    used_labels: Iterable[str],
+    extra_graphs: Iterable[str] = (),
+    *,
+    include_calendar: bool = True,
+) -> list[LabelEntry]:
+    """Отобрать только нужные конкретной книге вкладки графиков.
+
+    1. Включается ``календарь`` (график №1), если он есть среди графиков.
+    2. По всем используемым подписям и ``extra_graphs`` подтягиваются сами графики —
+       причём для многобригадного графика добавляются ВСЕ его бригады (например,
+       ``2_1..2_4``), чтобы они были под рукой в одной книге.
+    """
+    chosen_graphs: set[int] = set()
+    chosen_entries: set[int] = set()
+
+    if include_calendar:
+        for e in entries:
+            if _is_calendar_entry(e):
+                chosen_entries.add(id(e))
+                chosen_graphs.add(id(e.graph))
+                break
+
+    for raw in used_labels:
+        entry = find_label_entry(entries, raw)
+        if entry is not None:
+            chosen_entries.add(id(entry))
+            chosen_graphs.add(id(entry.graph))
+
+    for raw_extra in extra_graphs:
+        needle = raw_extra.strip()
+        if not needle:
+            continue
+        entry = find_label_entry(entries, needle)
+        if entry is not None:
+            chosen_entries.add(id(entry))
+            chosen_graphs.add(id(entry.graph))
+            continue
+        low = needle.lower()
+        for e in entries:
+            if e.graph.name.lower() == low:
+                chosen_entries.add(id(e))
+                chosen_graphs.add(id(e.graph))
+
+    if not chosen_graphs and not chosen_entries:
+        return list(entries)
+
+    selected: list[LabelEntry] = []
+    seen_sheets: set[str] = set()
+    for e in entries:
+        if _is_calendar_entry(e) and (id(e) in chosen_entries or id(e.graph) in chosen_graphs):
+            selected.append(e)
+            seen_sheets.add(e.sheet_name)
+    for e in entries:
+        if e.sheet_name in seen_sheets:
+            continue
+        if id(e) in chosen_entries or id(e.graph) in chosen_graphs:
+            selected.append(e)
+            seen_sheets.add(e.sheet_name)
+    return selected
+
+
+def day_if_formula(month_cell: str, sheet_name: str, day: int) -> str:
+    """Штатная заводская формула дня: ``=IF($AB$3=1,календарь!$B$5,...,IF($AB$3=12,...))``."""
+    if _SIMPLE_SHEET_NAME_RE.fullmatch(sheet_name):
+        ref = sheet_name
+    else:
+        escaped = sheet_name.replace("'", "''")
+        ref = f"'{escaped}'"
+    col = get_column_letter(1 + day)
+    parts = [f"IF({month_cell}={m},{ref}!${col}${FIRST_MONTH_ROW + m - 1}" for m in range(1, 13)]
+    return "=" + ",".join(parts) + (")" * 12)
 
 
 def _style(cell, *, font=_FONT, fill=None, align=_CENTER) -> None:
@@ -94,87 +229,89 @@ def _style(cell, *, font=_FONT, fill=None, align=_CENTER) -> None:
         cell.fill = fill
 
 
-def write_graph_sheets(wb: Workbook, entries: list[LabelEntry], year: int) -> int:
-    """Создать листы «графики» и «списки». Возвращает номер последней строки данных."""
-    ws = wb.create_sheet(GRAPH_SHEET)
-    ws["A1"] = f"Графики работы на {year} г."
-    ws["A1"].font = Font(name="Calibri", size=12, bold=True)
-    ws["A2"] = (
-        "Одна строка — одна бригада в одном месяце: часы или код (В, Вд) по дням; справа — "
-        "ночные часы по тем же дням. Лист «Таб» читает эти строки, структуру не менять."
-    )
-    ws["A2"].font = Font(name="Calibri", size=9, italic=True)
+def _write_single_schedule_sheet(ws, entry: LabelEntry, year: int) -> None:
+    """Оформить одну вкладку графика по заводскому 16-строчному формату (строки 5–16)."""
+    if entry.sheet_name == "календарь":
+        ws["A1"] = f"График №1 работы на {year} г."
+    else:
+        ws["A1"] = f"График №{entry.sheet_name} работы на {year} г."
+    ws["A1"].font = _TITLE_FONT
 
-    headers = {
-        COL_KEY: "Ключ", COL_GRAPH: "График", COL_BRIGADE: "Бри-гада", COL_MONTH: "Мес.",
-        COL_CAL_DAYS: "Кал. дней", COL_WORK_DAYS: "Раб. дней", COL_HOURS: "Часов",
-        COL_NIGHT_SUM: "Ночных",
-    }  # fmt: skip
-    for col, text in headers.items():
-        ws.merge_cells(start_row=3, start_column=col, end_row=4, end_column=col)
-        ws.cell(3, col, text)
+    ws.merge_cells("A3:A4")
+    ws["A3"] = "Месяц"
+    _style(ws["A3"], font=_HEADER_FONT, fill=_HEADER_FILL)
+    _style(ws["A4"], fill=_HEADER_FILL)
+
+    ws.merge_cells("B3:AF3")
+    ws["B3"] = "числа"
+    _style(ws["B3"], font=_HEADER_FONT, fill=_HEADER_FILL)
+    for day in range(1, DAY_COUNT + 1):
+        cell = ws.cell(4, 1 + day, day)
+        _style(cell, font=_HEADER_FONT, fill=_HEADER_FILL)
+
+    ws.merge_cells("AG3:AG4")
+    ws["AG3"] = "Календарные дни"
+    _style(ws["AG3"], font=_HEADER_FONT, fill=_HEADER_FILL)
+    _style(ws["AG4"], fill=_HEADER_FILL)
+
+    for col, top_txt, bot_txt in (
+        (34, "Отработано", "дней"),
+        (35, "Всего", "часов"),
+        (36, "Выходные", "дней"),
+    ):
+        ws.cell(3, col, top_txt)
+        ws.cell(4, col, bot_txt)
         _style(ws.cell(3, col), font=_HEADER_FONT, fill=_HEADER_FILL)
-        _style(ws.cell(4, col), fill=_HEADER_FILL)
-    ws.cell(3, COL_DAY1, "Часы / коды по дням месяца")
-    ws.merge_cells(start_row=3, start_column=COL_DAY1, end_row=3, end_column=COL_DAY1 + 30)
-    ws.cell(3, COL_NIGHT1, "Ночные часы по дням месяца")
-    ws.merge_cells(start_row=3, start_column=COL_NIGHT1, end_row=3, end_column=COL_NIGHT1 + 30)
-    for first in (COL_DAY1, COL_NIGHT1):
-        _style(ws.cell(3, first), font=_HEADER_FONT, fill=_HEADER_FILL)
-        for day in range(1, 32):
-            ws.cell(4, first + day - 1, day)
-            _style(ws.cell(4, first + day - 1), font=_HEADER_FONT, fill=_HEADER_FILL)
+        _style(ws.cell(4, col), font=_HEADER_FONT, fill=_HEADER_FILL)
 
-    row = FIRST_DATA_ROW
-    for entry in entries:
-        for month in sorted(entry.brigade.months):
-            days = entry.brigade.months[month]
-            ws.cell(row, COL_KEY, f"{entry.label}|{month}")
-            ws.cell(row, COL_GRAPH, entry.graph.name)
-            ws.cell(row, COL_BRIGADE, entry.brigade.number)
-            ws.cell(row, COL_MONTH, month)
-            for index, day in enumerate(days):
-                cell = ws.cell(row, COL_DAY1 + index)
+    for month in range(1, 13):
+        row = FIRST_MONTH_ROW + month - 1
+        ws.cell(row, 1, MONTH_NAMES[month - 1])
+        _style(ws.cell(row, 1), font=_HEADER_FONT, align=_LEFT)
+
+        days = entry.brigade.months.get(month, ())
+        for idx in range(DAY_COUNT):
+            cell = ws.cell(row, 2 + idx)
+            _style(cell)
+            if idx < len(days):
+                day = days[idx]
                 if day.hours is not None:
                     cell.value = day.hours
                 elif day.code is not None:
                     cell.value = day.code
                 if day.is_off:
                     cell.fill = _OFF_FILL
-                if day.night is not None:
-                    night_cell = ws.cell(row, COL_NIGHT1 + index, day.night)
-                    night_cell.fill = _NIGHT_FILL
-            ws.cell(row, COL_CAL_DAYS, calendar.monthrange(year, month)[1])
-            first_day, last_day = get_column_letter(COL_DAY1), get_column_letter(COL_DAY1 + 30)
-            first_night = get_column_letter(COL_NIGHT1)
-            last_night = get_column_letter(COL_NIGHT1 + 30)
-            ws.cell(row, COL_WORK_DAYS, f'=COUNTIF({first_day}{row}:{last_day}{row},">0")')
-            ws.cell(row, COL_HOURS, f"=SUM({first_day}{row}:{last_day}{row})")
-            ws.cell(row, COL_NIGHT_SUM, f"=SUM({first_night}{row}:{last_night}{row})")
-            for col in [*range(1, COL_NIGHT_SUM + 1), *range(COL_NIGHT1, COL_NIGHT1 + 31)]:
-                cell = ws.cell(row, col)  # заливку (выходные, ночные) не трогаем
-                cell.font, cell.border, cell.alignment = _FONT, _BORDER, _CENTER
-            ws.cell(row, COL_KEY).font = Font(name="Calibri", size=8, color="808080")
-            row += 1
-    last_row = max(row - 1, FIRST_DATA_ROW)
 
-    ws.column_dimensions["A"].width = 22
-    ws.column_dimensions["B"].width = 10
-    ws.column_dimensions["C"].width = 6
-    ws.column_dimensions["D"].width = 5
-    for col in list(range(COL_DAY1, COL_DAY1 + 31)) + list(range(COL_NIGHT1, COL_NIGHT1 + 31)):
-        ws.column_dimensions[get_column_letter(col)].width = 4.3
-    for col in range(COL_CAL_DAYS, COL_NIGHT_SUM + 1):
-        ws.column_dimensions[get_column_letter(col)].width = 7
-    ws.column_dimensions[get_column_letter(COL_NIGHT_SUM + 1)].width = 2
-    ws.freeze_panes = ws.cell(FIRST_DATA_ROW, COL_DAY1)
+        ws.cell(row, 33, calendar.monthrange(year, month)[1])
+        ws.cell(row, 34, f'=COUNTIF($B{row}:$AF{row},">0")')
+        ws.cell(row, 35, f"=SUM($B{row}:$AF{row})")
+        ws.cell(row, 36, f'=COUNTIF($B{row}:$AF{row},"В")+COUNTIF($B{row}:$AF{row},"Вд")')
+        for col in range(33, 37):
+            _style(ws.cell(row, col))
 
-    lists = wb.create_sheet(LISTS_SHEET)
-    lists["A1"] = "График / бригада"
-    lists["A1"].font = _HEADER_FONT
-    lists["C1"] = "Список для выпадающего меню в колонке «График / бригада» листа «Таб»."
-    lists["C1"].font = Font(name="Calibri", size=9, italic=True)
-    for index, entry in enumerate(entries, start=2):
-        lists.cell(index, 1, entry.label)
-    lists.column_dimensions["A"].width = 32
-    return last_row
+    total_row = FIRST_MONTH_ROW + 12  # строка 17
+    ws.cell(total_row, 1, "Итого за год")
+    _style(ws.cell(total_row, 1), font=_HEADER_FONT, align=_LEFT, fill=_HEADER_FILL)
+    for col in range(33, 37):
+        letter = get_column_letter(col)
+        ws.cell(total_row, col, f"=SUM({letter}5:{letter}16)")
+        _style(ws.cell(total_row, col), font=_HEADER_FONT, fill=_HEADER_FILL)
+
+    ws.column_dimensions["A"].width = 13
+    for col in range(2, 33):
+        ws.column_dimensions[get_column_letter(col)].width = 4.5
+    for col in range(33, 37):
+        ws.column_dimensions[get_column_letter(col)].width = 11
+    ws.freeze_panes = "B5"
+
+
+def write_schedule_sheets(wb: Workbook, book_entries: Sequence[LabelEntry], year: int) -> list[str]:
+    """Создать в книге отдельные вкладки графиков (по одной на каждую запись ``book_entries``)."""
+    created: list[str] = []
+    for entry in book_entries:
+        if entry.sheet_name in wb.sheetnames:
+            del wb[entry.sheet_name]
+        ws = wb.create_sheet(entry.sheet_name)
+        _write_single_schedule_sheet(ws, entry, year)
+        created.append(entry.sheet_name)
+    return created

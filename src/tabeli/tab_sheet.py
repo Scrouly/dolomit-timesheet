@@ -1,39 +1,30 @@
-"""Лист «Таб» — табель учёта рабочего времени.
+"""Лист «Таб» — табель учёта рабочего времени (единый стандартный заводской шаблон).
 
-Оформление берётся из шаблона (tab_template.xlsx, снят с образца Табель 7). На каждого
-человека две строки: дни 1–15 и дни 16–31; верхняя строка — «дни», нижняя — «часы».
+Оформление берётся из обезличенного шаблона ``tab_template.xlsx`` (стандартная раскладка
+95% подразделений ОАО «Доломит»: номер месяца в ``AB3``, календарные дни в ``AD3``,
+колонки донорского дня «Д», сверхурочных, ночных, совмещения и работы в выходной день,
+строго столбцы ``A…AL`` без дополнительных колонок справа).
+На каждого человека две строки одинаковой высоты (``19.5`` pt): дни 1–15 и дни 16–31;
+верхняя строка итогов — «дни», нижняя — «часы». После активных сотрудников добавляются
+скрытые резервные блоки с готовыми формулами итогов.
 
-Как работают формулы (по сравнению с образцами они упрощены и исправлены):
-
-* день подтягивается одной короткой формулой ``INDEX`` из листа «графики» по номеру
-  строки в служебной ячейке (вместо длинной цепочки из 12 вложенных ``IF``);
-* график и бригада человека — один выпадающий список в колонке AQ;
-* «дни явок» считает все дни с часами > 0 (в образцах — только 5, 7, 7,5 и 8 часов, поэтому
-  у сменщиков итог был неверным);
-* часы неявок = дни × «часов в день» человека (в образцах везде жёстко ×8, а у части
-  людей вручную поправлено на 7,5);
-* ночные часы берутся из графика и не считаются за дни, перекрытые неявкой;
-* колонка «МО» считает код «МО» (в образцах ошибочно считалась учёба).
+Каждая ячейка дня подтягивает значение прямой формулой ``IF($AB$3=1,...,IF($AB$3=12,...))``
+с отдельной вкладки нужного графика (``календарь``, ``2_1``, ``2.1_1``…), без каких-либо
+служебных таблиц справа от табеля. Ночные часы (``AJ``) оставляются пустыми для ручного ввода.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass
 
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter as col_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.properties import PageSetupProperties
 from openpyxl.worksheet.worksheet import Worksheet
 
-from tabeli.graph_sheet import (
-    COL_DAY1,
-    COL_NIGHT1,
-    FIRST_DATA_ROW,
-    GRAPH_SHEET,
-    LISTS_SHEET,
-)
+from tabeli.graph_sheet import day_if_formula
 
 MONTH_NAMES_RU = (
     "январь", "февраль", "март", "апрель", "май", "июнь",
@@ -41,25 +32,26 @@ MONTH_NAMES_RU = (
 )  # fmt: skip
 
 FIRST_PERSON_ROW = 7
-# строки-прототипы в шаблоне
 PROTO_BLOCK, PROTO_SUM_DAYS, PROTO_SUM_HOURS, PROTO_SIGN = 7, 9, 10, 12
-TEMPLATE_COLS = 42  # A…AP
+TEMPLATE_COLS = 38  # A…AL
+RESERVE_BLOCKS = 5  # скрытые пустые блоки под списком людей
+ROW_HEIGHT = 19.5
 DAY_COL_FIRST = 7  # G
-MONTH_CELL, YEAR_CELL, CAL_DAYS_CELL = "$AA$3", "$W$2", "$AC$3"
+MONTH_INPUT_COORD = "AB3"
+MONTH_CELL, YEAR_CELL = "$AB$3", "$W$2"
 
-# итоги (колонки как в Табель 7)
+# итоги стандартного заводского табеля (W…AL)
 C_WORKED, C_IDLE, C_VACATION, C_UNPAID, C_TRIP = "W", "X", "Y", "Z", "AA"
-C_SICK, C_DUTY, C_STUDY, C_MO, C_ABSENT, C_DM = "AB", "AC", "AD", "AE", "AF", "AG"
-C_OFF, C_NIGHT, C_TOTAL, C_EXTRA_OFF = "AH", "AI", "AN", "AO"
-# служебные колонки справа от печатной области
-C_LABEL, C_HPD, C_ROW, C_CONTROL = "AQ", "AR", "AS", "AT"
-SUM_COLS = range(23, 42)  # W…AO
-
-_THIN = Side(style="thin", color="808080")
-_BOX = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
-_INPUT_FILL = PatternFill("solid", fgColor="FFF2CC")
-_HELPER_FILL = PatternFill("solid", fgColor="F2F2F2")
-_SERVICE_FONT = Font(name="Calibri", size=8)
+C_SICK, C_DUTY, C_STUDY, C_ABSENT, C_DM = "AB", "AC", "AD", "AE", "AF"
+C_OFF, C_DONOR, C_OVERTIME, C_NIGHT, C_COMBINE, C_WEEKEND_WORK = (
+    "AG",
+    "AH",
+    "AI",
+    "AJ",
+    "AK",
+    "AL",
+)
+SUM_COLS = tuple(range(23, 39))  # W…AL
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,10 +61,13 @@ class TabPerson:
     tn: int
     fio: str
     position: str
-    graph_label: str  # подпись из списка «график / бригада» (пусто — график не назначен)
+    graph_label: str  # подпись графика или имя листа (пусто — график не назначен)
     hours_per_day: float = 8.0  # сколько часов считать за день неявки
-    qualification: str = ""  # «Квалификационная категория»
+    qualification: str = ""  # «Квалификационная категория» (разряд)
     category: str = ""  # «Категория» (Р — рабочий, С — служащий)
+
+
+DEFAULT_HEAD_TITLE = "Руководитель структурного подразделения"
 
 
 def _capture(ws: Worksheet, row: int):
@@ -87,15 +82,51 @@ def _apply(ws: Worksheet, row: int, proto) -> None:
     ws.row_dimensions[row].height = height
 
 
-def _service_style(cell, *, editable: bool) -> None:
-    cell.font = _SERVICE_FONT
-    cell.border = _BOX
-    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    cell.fill = _INPUT_FILL if editable else _HELPER_FILL
-
-
 def _count(rng: str, code: str) -> str:
     return f'COUNTIF({rng},"{code}")'
+
+
+def _write_tab_summary_formulas(ws: Worksheet, r: int, h: int, hours_per_day: float) -> None:
+    """Проставляет формулы итоговых колонок ``W…AH`` для одного двухстрочного блока."""
+    rng = f"$G{r}:$V{h}"
+    ws[f"{C_WORKED}{r}"] = f'=COUNTIF({rng},">0")'
+    ws[f"{C_WORKED}{h}"] = f"=SUM({rng})"
+    ws[f"{C_IDLE}{r}"] = f"={_count(rng, 'П')}"
+    ws[f"{C_VACATION}{r}"] = f"={_count(rng, 'О')}"
+    ws[f"{C_UNPAID}{r}"] = f"={_count(rng, 'ОТ')}"
+    ws[f"{C_TRIP}{r}"] = f"={_count(rng, 'К')}"
+    ws[f"{C_SICK}{r}"] = f"={_count(rng, 'Б')}"
+    ws[f"{C_DUTY}{r}"] = f"={_count(rng, 'Г')}"
+    ws[f"{C_STUDY}{r}"] = f"={_count(rng, 'У')}+{_count(rng, 'ОУ')}+{_count(rng, 'УО')}"
+    ws[f"{C_ABSENT}{r}"] = f"={_count(rng, 'ПР')}"
+    ws[f"{C_DM}{r}"] = f"={_count(rng, 'ДМ')}"
+    ws[f"{C_OFF}{r}"] = f"={_count(rng, 'В')}+{_count(rng, 'Вд')}"
+    ws[f"{C_DONOR}{r}"] = f"={_count(rng, 'Д')}"
+    for col in (C_IDLE, C_TRIP, C_DUTY, C_STUDY, C_DONOR):  # часы неявок — прямой формулой × ч/дн
+        ws[f"{col}{h}"] = f"={col}{r}*{hours_per_day:g}"
+
+
+def _init_person_block(
+    ws: Worksheet,
+    r: int,
+    h: int,
+    total_index: int,
+    protos: Mapping[int, tuple],
+    hours_per_day: float,
+    *,
+    hidden: bool,
+) -> None:
+    """Оформляет 2-строчный блок сотрудника (или скрытый резерв) с единой высотой и формулами."""
+    _apply(ws, r, protos[PROTO_BLOCK])
+    _apply(ws, h, protos[PROTO_BLOCK + 1])
+    ws.row_dimensions[r].height = ROW_HEIGHT
+    ws.row_dimensions[h].height = ROW_HEIGHT
+    ws.row_dimensions[r].hidden = hidden
+    ws.row_dimensions[h].hidden = hidden
+    for col in range(1, 7):
+        ws.merge_cells(start_row=r, start_column=col, end_row=h, end_column=col)
+    ws.cell(r, 1, 1 if total_index == 0 else f"=A{r - 2}+1")
+    _write_tab_summary_formulas(ws, r, h, hours_per_day)
 
 
 def write_tab_sheet(
@@ -106,162 +137,103 @@ def write_tab_sheet(
     year: int,
     month: int,
     head_name: str,
-    graph_last_row: int,
-    label_count: int,
+    head_title: str = DEFAULT_HEAD_TITLE,
+    author_name: str = "",
+    extra_signers: Sequence[tuple[str, str]] = (),
+    label_to_sheet: Mapping[str, str],
+    reserve_blocks: int = RESERVE_BLOCKS,
 ) -> None:
-    graph_keys = f"{GRAPH_SHEET}!$A${FIRST_DATA_ROW}:$A${graph_last_row}"
-    day_first, day_last = col_letter(COL_DAY1), col_letter(COL_DAY1 + 30)
-    night_first, night_last = col_letter(COL_NIGHT1), col_letter(COL_NIGHT1 + 30)
-    days_rng = f"{GRAPH_SHEET}!${day_first}${FIRST_DATA_ROW}:${day_last}${graph_last_row}"
-    night_rng = f"{GRAPH_SHEET}!${night_first}${FIRST_DATA_ROW}:${night_last}${graph_last_row}"
-
     protos = {r: _capture(ws, r) for r in (PROTO_BLOCK, PROTO_BLOCK + 1, PROTO_SUM_DAYS,
                                            PROTO_SUM_HOURS, PROTO_SIGN)}  # fmt: skip
-    ws.delete_rows(FIRST_PERSON_ROW, 6)
+    ws.delete_rows(FIRST_PERSON_ROW, max(ws.max_row - FIRST_PERSON_ROW + 1, 6))
+    if ws.max_column > TEMPLATE_COLS:
+        ws.delete_cols(TEMPLATE_COLS + 1, ws.max_column - TEMPLATE_COLS)
 
-    # ---- шапка
+    # ---- шапка (стандарт завода: месяц в AB3, календарные дни в AD3)
     ws["A2"] = f"Наименование структурного подразделения   {department}"
     ws["W2"] = year
     ws["W2"].number_format = '0" г."'
-    ws["AA3"] = month
+    ws["AA3"] = "в месяце"
+    ws[MONTH_INPUT_COORD] = month
     months = ",".join(f'"{name}"' for name in MONTH_NAMES_RU)
     ws["Q2"] = f"=CHOOSE({MONTH_CELL},{months})"
-    ws["AC3"] = f"=DAY(DATE({YEAR_CELL},{MONTH_CELL}+1,0))"
-    for d in range(1, 16):  # номера дней — числа (в образце бывают текстом)
+    ws["AD3"] = f"=DAY(DATE({YEAR_CELL},{MONTH_CELL}+1,0))"
+    ws["AE3"] = "календарных дней"
+    for d in range(1, 16):  # номера дней — числа
         ws.cell(5, DAY_COL_FIRST + d - 1, d)
     for d in range(16, 32):
         ws.cell(6, DAY_COL_FIRST + d - 16, d)
-    for col, text in (
-        (C_LABEL, "График / бригада (выбрать из списка)"),
-        (C_HPD, "Часов в день (для неявок)"),
-        (C_ROW, "Строка графика (служебная)"),
-        (C_CONTROL, "Контроль"),
-    ):
-        ws.merge_cells(f"{col}4:{col}6")
-        ws[f"{col}4"] = text
-        _service_style(ws[f"{col}4"], editable=False)
-        for r in (5, 6):
-            _service_style(ws[f"{col}{r}"], editable=False)
-    for col, width in ((C_LABEL, 20), (C_HPD, 7), (C_ROW, 7), (C_CONTROL, 24)):
-        ws.column_dimensions[col].width = width
-    ws.column_dimensions["AP"].width = 2
 
-    # ---- люди
+    # ---- люди и скрытый резерв
     first_row = FIRST_PERSON_ROW
+    reserve_count = max(reserve_blocks, 0)
     for index, person in enumerate(people):
         r = first_row + 2 * index
-        _apply(ws, r, protos[PROTO_BLOCK])
-        _apply(ws, r + 1, protos[PROTO_BLOCK + 1])
-        for col in range(1, 7):
-            ws.merge_cells(start_row=r, start_column=col, end_row=r + 1, end_column=col)
-        ws.cell(r, 1, 1 if index == 0 else f"=A{r - 2}+1")
+        h = r + 1  # строка часов
+        _init_person_block(ws, r, h, index, protos, person.hours_per_day, hidden=False)
         ws.cell(r, 2, person.tn)
         ws.cell(r, 3, person.fio)
         ws.cell(r, 4, person.position)
         ws.cell(r, 5, person.qualification or None)
         ws.cell(r, 6, person.category or None)
 
-        # служебные ячейки
-        for col in (C_LABEL, C_HPD, C_ROW, C_CONTROL):
-            ws.merge_cells(f"{col}{r}:{col}{r + 1}")
-            for rr in (r, r + 1):
-                _service_style(ws[f"{col}{rr}"], editable=col in (C_LABEL, C_HPD))
-        ws[f"{C_LABEL}{r}"] = person.graph_label or None
-        ws[f"{C_HPD}{r}"] = person.hours_per_day
-        ws[f"{C_ROW}{r}"] = f'=IFERROR(MATCH(${C_LABEL}{r}&"|"&{MONTH_CELL},{graph_keys},0),0)'
-        ws[f"{C_CONTROL}{r}"] = (
-            f'=IF(${C_LABEL}{r}="","график не выбран",'
-            f'IF(${C_ROW}{r}=0,"нет графика на этот месяц",'
-            f"IF(${C_TOTAL}{r}<>{CAL_DAYS_CELL},"
-            f'"дней в табеле "&${C_TOTAL}{r}&" из "&{CAL_DAYS_CELL},"")))'
-        )
-        ws[f"{C_CONTROL}{r}"].font = Font(name="Calibri", size=8, color="C00000")
-
-        # дни месяца
+        # дни месяца — прямой формулой с отдельной вкладки графика (или пусто)
+        sheet_name = label_to_sheet.get(person.graph_label, "") if person.graph_label else ""
         for d in range(1, 32):
-            row = r if d <= 15 else r + 1
+            row = r if d <= 15 else h
             col = DAY_COL_FIRST + (d - 1 if d <= 15 else d - 16)
-            header = f"{col_letter(col)}${5 if d <= 15 else 6}"
-            cell = f"INDEX({days_rng},${C_ROW}{r},{d})"
-            ws.cell(
-                row, col
-            ).value = f'=IF(OR(${C_ROW}{r}=0,{header}>{CAL_DAYS_CELL}),"",IF({cell}="","",{cell}))'
+            ws.cell(row, col).value = day_if_formula(MONTH_CELL, sheet_name, d) if sheet_name else None
 
-        # итоги
-        rng = f"$G{r}:$V{r + 1}"
-        h = r + 1  # строка часов
-        ws[f"{C_WORKED}{r}"] = f'=COUNTIF({rng},">0")'
-        ws[f"{C_WORKED}{h}"] = f"=SUM({rng})"
-        ws[f"{C_IDLE}{r}"] = f"={_count(rng, 'П')}"
-        ws[f"{C_VACATION}{r}"] = f"={_count(rng, 'О')}"
-        ws[f"{C_UNPAID}{r}"] = f"={_count(rng, 'ОТ')}"
-        ws[f"{C_TRIP}{r}"] = f"={_count(rng, 'К')}"
-        ws[f"{C_SICK}{r}"] = f"={_count(rng, 'Б')}"
-        ws[f"{C_DUTY}{r}"] = f"={_count(rng, 'Г')}"
-        ws[f"{C_STUDY}{r}"] = f"={_count(rng, 'У')}+{_count(rng, 'ОУ')}"
-        ws[f"{C_MO}{r}"] = f"={_count(rng, 'МО')}"
-        ws[f"{C_ABSENT}{r}"] = f"={_count(rng, 'ПР')}"
-        ws[f"{C_DM}{r}"] = f"={_count(rng, 'ДМ')}"
-        ws[f"{C_OFF}{r}"] = f"={_count(rng, 'В')}+{_count(rng, 'Вд')}"
-        ws[f"{C_EXTRA_OFF}{r}"] = f"={_count(rng, 'Вд')}"
-        for col in (C_IDLE, C_TRIP, C_DUTY, C_STUDY, C_MO):  # часы неявок
-            ws[f"{col}{h}"] = f"={col}{r}*${C_HPD}{r}"
-        ws[f"{C_NIGHT}{h}"] = (
-            f"=IF(${C_ROW}{r}=0,0,"
-            f"SUMPRODUCT(--ISNUMBER($G{r}:$U{r}),"
-            f"INDEX({night_rng},${C_ROW}{r},1):INDEX({night_rng},${C_ROW}{r},15))"
-            f"+SUMPRODUCT(--ISNUMBER($G{h}:$V{h}),"
-            f"INDEX({night_rng},${C_ROW}{r},16):INDEX({night_rng},${C_ROW}{r},31)))"
-        )
-        ws[f"{C_TOTAL}{r}"] = f"=SUM({C_WORKED}{r}:{C_NIGHT}{r})"
+    for res_offset in range(reserve_count):
+        total_index = len(people) + res_offset
+        r = first_row + 2 * total_index
+        h = r + 1
+        _init_person_block(ws, r, h, total_index, protos, 8.0, hidden=True)
 
-    # ---- итоги внизу и подпись
-    last_row = first_row + 2 * len(people) - 1
-    sum_days_row = last_row + 1
-    sum_hours_row = last_row + 2
-    sign_row = last_row + 4
+    # ---- итоги внизу и подписи
+    total_blocks = len(people) + reserve_count
+    last_row = first_row + 2 * total_blocks - 1
+    sum_days_row = max(last_row + 1, first_row)
+    sum_hours_row = sum_days_row + 1
     _apply(ws, sum_days_row, protos[PROTO_SUM_DAYS])
     _apply(ws, sum_hours_row, protos[PROTO_SUM_HOURS])
-    _apply(ws, sign_row, protos[PROTO_SIGN])
     for row, title in ((sum_days_row, "Сумма в днях"), (sum_hours_row, "Сумма в часах")):
         ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=6)
         ws.cell(row, 1, title)
-    if people:
+    if total_blocks > 0:
         for col in SUM_COLS:
             letter = col_letter(col)
             rng = f"{letter}${first_row}:{letter}${last_row}"
             for row, parity in ((sum_days_row, 1), (sum_hours_row, 0)):
                 ws.cell(row, col, f"=SUMPRODUCT(--(MOD(ROW({rng}),2)={parity}),{rng})")
-    ws.cell(sign_row, 3, "Руководитель структурного подразделения")
-    ws.cell(sign_row, 13, "_" * 36)
-    ws.cell(sign_row, 26, f"/ {head_name} /" if head_name else "/" + " " * 20 + "/")
 
-    # ---- проверка данных
-    if people:
-        label_validation = DataValidation(
-            type="list",
-            formula1=f"={LISTS_SHEET}!$A$2:$A${max(label_count + 1, 2)}",
-            allow_blank=True,
-            showErrorMessage=True,
-            errorTitle="График / бригада",
-            error="Выберите значение из списка (лист «списки»).",
-        )
-        hours_validation = DataValidation(
-            type="decimal", operator="between", formula1="0", formula2="24", allow_blank=False
-        )
-        label_validation.add(f"{C_LABEL}{first_row}:{C_LABEL}{last_row}")
-        hours_validation.add(f"{C_HPD}{first_row}:{C_HPD}{last_row}")
-        ws.add_data_validation(label_validation)
-        ws.add_data_validation(hours_validation)
+    resolved_head_title = head_title.strip() or DEFAULT_HEAD_TITLE
+    sign_lines: list[tuple[str, str]] = [(resolved_head_title, head_name.strip())]
+    for role, name in extra_signers:
+        role_clean, name_clean = role.strip(), name.strip()
+        if role_clean or name_clean:
+            sign_lines.append((role_clean, name_clean))
+    sign_lines.append(("Табель составил", author_name.strip()))
+
+    last_sign_row = sum_hours_row + 2
+    for idx, (role, name) in enumerate(sign_lines):
+        row = sum_hours_row + 2 + 2 * idx
+        _apply(ws, row, protos[PROTO_SIGN])
+        ws.cell(row, 3, role or None)
+        ws.cell(row, 13, "_" * 36)
+        ws.cell(row, 26, f"/ {name} /" if name else "/" + " " * 20 + "/")
+        last_sign_row = row
+
+    # ---- проверка ввода месяца
     month_validation = DataValidation(
         type="whole", operator="between", formula1="1", formula2="12", showErrorMessage=True,
         errorTitle="Месяц", error="Номер месяца — число от 1 до 12.",
     )  # fmt: skip
-    month_validation.add("AA3")
+    month_validation.add(MONTH_INPUT_COORD)
     ws.add_data_validation(month_validation)
 
     # ---- печать
-    ws.print_area = f"A1:AO{sign_row}"
+    ws.print_area = f"A1:{C_WEEKEND_WORK}{last_sign_row}"
     ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0

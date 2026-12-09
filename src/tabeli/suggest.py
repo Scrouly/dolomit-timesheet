@@ -5,7 +5,9 @@
 
 Два уровня подсказки:
 
-* ``UNIQUE`` — совпали ВСЕ сравниваемые месяцы (допуск 0,5 ч) ровно у одной строки;
+* ``UNIQUE`` — совпали ВСЕ сравниваемые месяцы (допуск 0,5 ч) ровно у одной строки
+  (с учётом приоритета базовых заводских графиков над оперативным дежурством и
+  индивидуальными буквенными графиками при одинаковых нормах);
 * ``PROBABLE`` — точного совпадения нет, но одна строка совпала почти во всех месяцах и
   заметно лучше остальных (так выглядят графики «по 115 ч»: отдельные месяцы отличаются
   от нормы на целые смены). Такую подсказку нужно подтвердить глазами.
@@ -21,7 +23,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from tabeli.dbf_reader import Norm
-from tabeli.graph_model import Brigade, Graph
+from tabeli.graph_model import Brigade, Graph, schedule_tier
 
 TOLERANCE_HOURS = 0.5  # допуск при сравнении месячной нормы и суммы часов бригады
 MIN_MONTHS = 3  # меньше месяцев сравнивать нельзя: совпадение будет случайным
@@ -34,7 +36,7 @@ FUZZY_MIN_LEAD = 2  # лидер опережает второе место не
 
 UNIQUE = "unique"  # совпала ровно одна строка графика
 PROBABLE = "probable"  # одна строка совпала почти полностью и явно лучше остальных
-AMBIGUOUS = "ambiguous"  # точно совпало несколько разных строк
+AMBIGUOUS = "ambiguous"  # точно совпало несколько разных строк одного уровня приоритета
 NONE = "none"  # подходящей строки нет
 NO_CALENDAR = "no_calendar"  # в календаре нет данных для сравнения
 
@@ -60,6 +62,8 @@ class Suggestion:
 @dataclass(frozen=True, slots=True)
 class _Row:
     candidate: Candidate
+    brigade: Brigade
+    tier: int
     compared: tuple[int, ...]
     mismatched: tuple[int, ...]
 
@@ -68,11 +72,24 @@ class _Row:
         return len(self.compared) - len(self.mismatched)
 
 
-def _unique_rows(graphs: Iterable[Graph]) -> list[tuple[Candidate, Brigade]]:
-    """Бригады всех графиков; одинаковые листы из разных файлов считаются одной строкой."""
+def _daily_fingerprint(brigade: Brigade) -> tuple:
+    return tuple(
+        tuple((d.code, d.hours, d.night) for d in brigade.months[m]) for m in sorted(brigade.months)
+    )
+
+
+def _graph_sort_key(graph: Graph) -> tuple[int, bool]:
+    return (schedule_tier(graph), "копия" in graph.source.stem.lower())
+
+
+def _unique_rows(graphs: Iterable[Graph]) -> list[tuple[Candidate, Brigade, int]]:
+    """Бригады всех графиков; среди одноимённых с одинаковыми месячными часами
+    первым берётся основной график (а не «оперативное дежурство» или «Копия …»)."""
+    ordered_graphs = sorted(graphs, key=_graph_sort_key)
     seen: set[tuple] = set()
-    rows: list[tuple[Candidate, Brigade]] = []
-    for graph in graphs:
+    rows: list[tuple[Candidate, Brigade, int]] = []
+    for graph in ordered_graphs:
+        tier = schedule_tier(graph)
         for brigade in graph.brigades:
             key = (
                 graph.name,
@@ -83,14 +100,35 @@ def _unique_rows(graphs: Iterable[Graph]) -> list[tuple[Candidate, Brigade]]:
                 continue
             seen.add(key)
             candidate = Candidate(graph.name, graph.sheet, graph.source.name, brigade.number)
-            rows.append((candidate, brigade))
+            rows.append((candidate, brigade, tier))
     return rows
 
 
-def _compare(candidate: Candidate, brigade: Brigade, usable: Mapping[int, float]) -> _Row:
+def _compare(
+    candidate: Candidate, brigade: Brigade, tier: int, usable: Mapping[int, float]
+) -> _Row:
     compared = tuple(sorted(set(brigade.months) & set(usable)))
     mismatched = tuple(m for m in compared if abs(brigade.hours(m) - usable[m]) > TOLERANCE_HOURS)
-    return _Row(candidate, compared, mismatched)
+    return _Row(candidate, brigade, tier, compared, mismatched)
+
+
+def _resolve_exact(exact: list[_Row]) -> list[_Row]:
+    """При совпадении нескольких графиков предпочесть базовый заводской график (tier 0)
+    специализированным буквенным/дежурным, а полные подневные дубликаты схлопнуть."""
+    best_tier = min(row.tier for row in exact)
+    preferred = [row for row in exact if row.tier == best_tier]
+    if len(preferred) <= 1:
+        return preferred
+    # Если все кандидаты лучшего уровня по дням и ночным полностью идентичны
+    # (например, «1» из 1.xlsx и встроенный лист «календарь»), предпочитаем числовой номер.
+    # Схлопываем только встроенный «календарь», а разные номера графиков с одинаковыми
+    # днями остаются неоднозначными — выбирает человек.
+    fingerprints = {_daily_fingerprint(row.brigade) for row in preferred}
+    if len(fingerprints) == 1:
+        named = [r for r in preferred if r.candidate.graph_name.lower() != "календарь"]
+        if named and len(named) < len(preferred):
+            return named
+    return preferred
 
 
 def suggest_for_norms(norms: Mapping[int, Norm], graphs: Iterable[Graph]) -> Suggestion:
@@ -101,22 +139,23 @@ def suggest_for_norms(norms: Mapping[int, Norm], graphs: Iterable[Graph]) -> Sug
 
     rows = [
         row
-        for candidate, brigade in _unique_rows(graphs)
-        if len((row := _compare(candidate, brigade, usable)).compared) >= MIN_MONTHS
+        for candidate, brigade, tier in _unique_rows(graphs)
+        if len((row := _compare(candidate, brigade, tier, usable)).compared) >= MIN_MONTHS
     ]
     if not rows:
         return Suggestion(NONE)
 
     exact = [row for row in rows if not row.mismatched]
     if exact:
-        status = UNIQUE if len(exact) == 1 else AMBIGUOUS
+        resolved = _resolve_exact(exact)
+        status = UNIQUE if len(resolved) == 1 else AMBIGUOUS
         return Suggestion(
             status,
-            tuple(row.candidate for row in exact),
-            months_compared=max(len(row.compared) for row in exact),
+            tuple(row.candidate for row in resolved),
+            months_compared=max(len(row.compared) for row in resolved),
         )
 
-    ranked = sorted(rows, key=lambda row: (-row.matched, len(row.mismatched)))
+    ranked = sorted(rows, key=lambda row: (-row.matched, len(row.mismatched), row.tier))
     best = ranked[0]
     runner_up = ranked[1].matched if len(ranked) > 1 else 0
     compared = len(best.compared)

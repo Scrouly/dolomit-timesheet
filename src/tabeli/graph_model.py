@@ -2,16 +2,32 @@
 
 График состоит из бригад (строк в месяце). У каждой бригады для каждого месяца
 хранится список дней. День — это либо часы работы (с необязательными ночными
-часами), либо код выходного (``В``, ``Вд``) или другой буквенный код, либо пустая
-ячейка.
+часами), либо код выходного (``В``, ``Вд``) или специального отпуска (``ОЖ``),
+либо другой буквенный код, либо пустая ячейка.
 """
 
 from __future__ import annotations
 
+import calendar
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 OFF_CODES = frozenset({"В", "Вд"})
+SCHEDULE_CODES = frozenset({"В", "Вд", "ОЖ"})
+
+_BASE_GRAPH_NAME_RE = re.compile(r"\d+(?:\.\d+)?(?:_\d+)?")
+_SECONDARY_MARKERS = (
+    "оператив",
+    "операт.",
+    "опер.деж",
+    "опер. деж",
+    "дежур",
+    "с февраля",
+    "с марта",
+    "с апреля",
+    "январь 202",
+)
 
 MONTH_NAMES = (
     "январь", "февраль", "март", "апрель", "май", "июнь",
@@ -75,6 +91,7 @@ class Graph:
     description: str = ""
     period: str | None = None
     warnings: list[str] = field(default_factory=list)
+    first_day_col: int = 2
 
 
 @dataclass(slots=True)
@@ -83,3 +100,30 @@ class FileResult:
 
     graphs: list[Graph] = field(default_factory=list)
     skipped: list[tuple[str, str]] = field(default_factory=list)  # (лист, причина)
+
+
+def schedule_tier(graph: Graph) -> int:
+    """Приоритет графика при одинаковых нормах часов (0 — базовый заводской, 1 — буквенный,
+    2 — оперативное дежурство / временный / с середины года)."""
+    haystack = f"{graph.source.stem} {graph.description}".lower()
+    if any(marker in haystack for marker in _SECONDARY_MARKERS):
+        return 2
+    if _BASE_GRAPH_NAME_RE.fullmatch(graph.name) or graph.name.lower() == "календарь":
+        return 0
+    return 1
+
+
+def make_ozh_graph(year: int) -> Graph:
+    """Встроенный график «ОЖ» (отпуск по уходу за ребёнком до 3 лет: код «ОЖ» во все дни года)."""
+    brigade = Brigade(number=1)
+    for month in range(1, 13):
+        days_in_month = calendar.monthrange(year, month)[1]
+        brigade.months[month] = tuple(Day(code="ОЖ") for _ in range(days_in_month))
+    return Graph(
+        name="ОЖ",
+        year=year,
+        source=Path("ОЖ.xlsx"),
+        sheet="ОЖ",
+        brigades=(brigade,),
+        description="Социальный отпуск по уходу за ребёнком до 3 лет",
+    )

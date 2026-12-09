@@ -82,8 +82,8 @@ def norm(value):
         return text
 
 
-# итоги, у которых смысл в образце и у нас одинаков (колонки W…AO у Табель 7)
-SAME_TOTALS = ["X", "Y", "Z", "AA", "AB", "AC", "AD", "AF", "AG", "AH", "AO"]
+# итоги, у которых смысл в образце и у нас одинаков (стандартная раскладка W…AO)
+SAME_TOTALS = ["X", "Y", "Z", "AA", "AB", "AC", "AD", "AE", "AF", "AH", "AO"]
 
 
 def compare_sample(path: Path, months=range(1, 13)) -> dict[str, list[str]]:
@@ -93,7 +93,7 @@ def compare_sample(path: Path, months=range(1, 13)) -> dict[str, list[str]]:
     people = read_sample_people(ws)
     graphs = [g for g in parse_graph_file(path, year=YEAR).graphs if g.sheet != "Таб"]
     department = str(ws["A2"].value).replace("Наименование структурного подразделения", "").strip()
-    same_layout = ws["AH4"].value == "выходные и праздничные дни"  # раскладка итогов как в Табель 7
+    same_layout = ws["AG4"].value == "выходные и праздничные дни"  # стандартная заводская раскладка
 
     expected_books, our_books = {}, {}
     for m in months:
@@ -132,7 +132,7 @@ def compare_sample(path: Path, months=range(1, 13)) -> dict[str, list[str]]:
                         f"мес.{m} ТН {item.person.tn} {col}: образец {a!r}, у нас {b!r}"
                     )
             # итоги, где мы сознательно отличаемся (см. docs/sample_discrepancies.md)
-            for col, name in (("W", "дни явок"), ("AE", "МО")):
+            for col, name in (("W", "дни явок"), ("AG", "выходные")):
                 a, b = norm(exp[f"{col}{r_exp}"].value), norm(got[f"{col}{r_got}"].value)
                 if (a or 0) != (b or 0):
                     problems["различия по замыслу"].append(

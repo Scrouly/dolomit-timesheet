@@ -222,3 +222,95 @@ def test_short_block_warns_with_month(save_graph):
     blocks[3] = blocks[3][:1]
     graph = parse_graph_file(save_graph(blocks)).graphs[0]
     assert any("март" in w.lower() and "короче" in w.lower() for w in graph.warnings)
+
+
+# ------------------------------------------------------------------ особые раскладки реальных файлов
+
+
+def _shifted_workbook(path, *, shift: int = 1, title_col: int = 1, roman: bool = False,
+                      past_sheet: bool = False):  # fmt: skip
+    """График, у которого дни начинаются не с B, а с B+shift (как «3Б СО (2025).xlsx»)."""
+    from openpyxl import Workbook
+
+    from conftest import MONTH_NAMES
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "2026"
+    ws.cell(8, title_col, "ГРАФИК работы №3б на 2026 год")
+    ws["A10"] = "Месяц"
+    first = 2 + shift
+    for d in range(1, 32):
+        ws.cell(11, first + d - 1, d)
+    row = 12
+    for month in range(1, 13):
+        days = DAYS_2026[month - 1]
+        ws.cell(row, 1, MONTH_NAMES[month - 1])
+        if shift:
+            ws.cell(row, 2, "аппаратчик")  # название поста слева от дней
+        for d in range(days):
+            ws.cell(row, first + d, 8 if d % 2 else "В")
+        ws.cell(row, first + 31, (days // 2) * 8)  # итог справа от 31-го числа
+        row += 1
+        if roman:
+            ws.cell(row, 2, "I")  # вспомогательная строка смен
+            row += 1
+    if past_sheet:
+        old = wb.create_sheet("2025")
+        old["A8"] = "ГРАФИК работы №3б на 2025 год"
+        for d in range(1, 32):
+            old.cell(11, 1 + d, d)
+        old["A12"] = "январь"
+        for d in range(31):
+            old.cell(12, 2 + d, 7)
+    wb.save(path)
+    return path
+
+
+def test_day_columns_shifted_right(tmp_path):
+    graph = parse_graph_file(_shifted_workbook(tmp_path / "s.xlsx"), year=2026).graphs[0]
+    assert graph.first_day_col == 3
+    assert len(graph.brigades) == 1
+    jan = graph.brigades[0].months[1]
+    assert jan[0].code == "В" and jan[1].hours == 8 and len(jan) == 31
+    assert graph.brigades[0].hours(2) == 14 * 8
+
+
+def test_roman_shift_rows_are_not_brigades(tmp_path):
+    path = _shifted_workbook(tmp_path / "r.xlsx", roman=True)
+    graph = parse_graph_file(path, year=2026).graphs[0]
+    assert len(graph.brigades) == 1
+    assert sorted(graph.brigades[0].months) == list(range(1, 13))
+
+
+def test_past_year_sheet_is_skipped_when_year_given(tmp_path):
+    path = _shifted_workbook(tmp_path / "p.xlsx", past_sheet=True)
+    result = parse_graph_file(path, year=2026)
+    assert [g.sheet for g in result.graphs] == ["2026"]
+    assert any(name == "2025" for name, _ in result.skipped)
+
+
+def test_title_in_column_b(tmp_path):
+    path = _shifted_workbook(tmp_path / "b.xlsx", shift=0, title_col=2)
+    graph = parse_graph_file(path).graphs[0]
+    assert graph.year == 2026 and graph.name == "3б"
+
+
+def test_month_blocks_of_different_height_do_not_bleed(save_graph):
+    def rows(m):
+        body = [five_day_row(m), five_day_row(m)]
+        return body + [[None] * 31] if m % 2 else body  # в нечётных месяцах — пустая строка
+
+    graph = parse_graph_file(save_graph(full_year(rows))).graphs[0]
+    assert len(graph.brigades) == 2
+    assert all(sorted(b.months) == list(range(1, 13)) for b in graph.brigades)
+
+
+def test_ozh_builtin_graph():
+    from tabeli.graph_model import make_ozh_graph, schedule_tier
+
+    graph = make_ozh_graph(2026)
+    brigade = graph.brigades[0]
+    assert len(brigade.months[2]) == 28 and all(d.code == "ОЖ" for d in brigade.months[2])
+    assert brigade.off_days(1) == 0 and brigade.hours(1) == 0  # «ОЖ» не выходной
+    assert schedule_tier(graph) == 1
